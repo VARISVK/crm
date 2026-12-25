@@ -3,6 +3,7 @@
 *.db-journal
 *.db-wal
 *.db-shm
+*.db.lock
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

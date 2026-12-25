@@ -5,6 +5,7 @@ Run this script via cron to send WhatsApp notifications to customers
 whose visas expire today (UAE timezone).
 """
 
+import fcntl
 import os
 import sys
 import sqlite3
@@ -52,7 +53,8 @@ def get_db_connection():
 def get_waha_headers():
     """Returns headers required for WAHA API requests."""
     if WAHA_API_KEY:
-        return {"Authorization": f"Bearer {WAHA_API_KEY}"}
+        # WAHA reads X-Api-Key; Authorization is kept for proxies that expect a bearer token.
+        return {"X-Api-Key": WAHA_API_KEY, "Authorization": f"Bearer {WAHA_API_KEY}"}
     return {}
 
 def send_whatsapp_message(phone_number, message):
@@ -78,17 +80,17 @@ def send_whatsapp_message(phone_number, message):
             timeout=30
         )
         
-        if response.status_code == 200:
-            logger.info(f"Message sent successfully to {phone_number}")
+        if 200 <= response.status_code < 300:  # WAHA answers 201 Created
+            logger.info("Message sent successfully")
             return True, "sent"
         else:
             error_msg = f"WAHA API error: {response.status_code} - {response.text}"
-            logger.error(f"Failed to send to {phone_number}: {error_msg}")
+            logger.error(f"Failed to send: {error_msg}")
             return False, f"failed: {error_msg}"
             
     except Exception as e:
         error_msg = f"Exception sending message: {str(e)}"
-        logger.error(f"Failed to send to {phone_number}: {error_msg}")
+        logger.error(f"Failed to send: {error_msg}")
         return False, f"error: {error_msg}"
 
 def log_send_attempt(conn, customer_name, phone, message, status):
@@ -105,7 +107,25 @@ def log_send_attempt(conn, customer_name, phone, message, status):
     except Exception as e:
         logger.error(f"Failed to log send attempt: {e}")
 
+def already_sent(conn, phone, message):
+    """True if this exact reminder went out before. The message includes today's date."""
+    row = conn.execute(
+        "SELECT 1 FROM send_logs WHERE phone = ? AND message = ? AND status = 'sent'",
+        (phone, message),
+    ).fetchone()
+    return row is not None
+
 def main():
+    """Run the notifications unless another run is already in progress."""
+    with open(f"{DB_PATH}.lock", "w") as lock_file:
+        try:
+            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            logger.warning("Another notification run is in progress. Exiting.")
+            return
+        send_due_notifications()
+
+def send_due_notifications():
     """Main function to process expiring visas and send notifications."""
     logger.info("=" * 60)
     logger.info("Starting automated notification process")
@@ -159,9 +179,9 @@ def main():
             if phone_number:
                 full_phone += str(phone_number).strip()
             
-            # Check if phone number is available
-            if not full_phone:
-                logger.warning(f"Skipping {customer_name}: No phone number")
+            # A country code alone is not a phone number
+            if not phone_number.strip():
+                logger.warning(f"Skipping customer {customer_dict['id']}: No phone number")
                 log_send_attempt(conn, customer_name, '', 
                                'No phone number available', 'skipped')
                 skipped_count += 1
@@ -182,7 +202,12 @@ def main():
                 today_date=today_date_str
             )
             
-            logger.info(f"Processing: {customer_name} ({full_phone})")
+            if already_sent(conn, full_phone, message):
+                logger.info(f"Customer {customer_dict['id']} already notified today")
+                skipped_count += 1
+                continue
+
+            logger.info(f"Processing customer {customer_dict['id']}")
             
             # Send message
             success, status = send_whatsapp_message(full_phone, message)

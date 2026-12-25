@@ -15,7 +15,7 @@ EnvironmentFile=/home/ubuntu/crm-app/.env
 ExecStart=/home/ubuntu/crm-app/venv/bin/gunicorn \
     --workers 4 \
     --worker-class sync \
-    --timeout 120 \
+    --timeout 330 \
     --bind 0.0.0.0:8080 \
     --access-logfile /var/log/crm-app-access.log \
     --error-logfile /var/log/crm-app-error.log \

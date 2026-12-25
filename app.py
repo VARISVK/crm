@@ -121,22 +121,33 @@ def get_customers():
     finally:
         if conn: conn.close()
 
+def today_in_uae():
+    return datetime.now(UAE_TZ).date()
+
+def validate_customer(name, visa_type, expiry_date):
+    """Returns why a new customer record is invalid, or None if it is fine."""
+    if not all(isinstance(v, str) and v.strip() for v in (name, visa_type, expiry_date)):
+        return 'Missing required fields (Name, Visa Type, Expiry Date)'
+    try:
+        expiry = datetime.strptime(expiry_date, '%Y-%m-%d').date()
+    except ValueError:
+        return 'Invalid date format. Use YYYY-MM-DD.'
+    if expiry <= today_in_uae():
+        return 'Expiry date must be in the future.'
+    return None
+
 @app.route('/api/customers', methods=['POST'])
 def add_customer():
     """API: Add a new customer."""
-    data = request.json
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'error': 'Expected a JSON object'}), 400
     conn = get_db_connection()
     if not conn: return jsonify({"error": "Database connection failed"}), 500
     try:
-        # Basic validation
-        if not data.get('name') or not data.get('visa_type') or not data.get('expiry_date'):
-            return jsonify({'success': False, 'error': 'Missing required fields (Name, Visa Type, Expiry Date)'}), 400
-        try:
-            expiry_d = datetime.strptime(data['expiry_date'], '%Y-%m-%d').date()
-            if expiry_d <= date.today():
-                 return jsonify({'success': False, 'error': 'Expiry date must be in the future.'}), 400
-        except ValueError:
-            return jsonify({'success': False, 'error': 'Invalid date format. Use YYYY-MM-DD.'}), 400
+        error = validate_customer(data.get('name'), data.get('visa_type'), data.get('expiry_date'))
+        if error:
+            return jsonify({'success': False, 'error': error}), 400
 
         cur = conn.cursor()
         cur.execute(
@@ -185,7 +196,8 @@ def get_informed_customers():
     params = []
     if filter_by == 'today':
         today_date_uae = datetime.now(UAE_TZ).date()
-        query += " WHERE DATE(sent_at) = ?"
+        # sent_at is stored in UTC; Dubai is UTC+4 all year.
+        query += " WHERE DATE(sent_at, '+4 hours') = ?"
         params.append(str(today_date_uae))
     query += " ORDER BY sent_at DESC LIMIT 500" # Limit results for performance
     conn = get_db_connection()
@@ -202,9 +214,9 @@ def get_informed_customers():
                     # Parse datetime string if it exists
                     dt = datetime.fromisoformat(log_dict['sent_at'].replace('Z', '+00:00'))
                     if dt.tzinfo is None:
-                        dt = UAE_TZ.localize(dt)
+                        dt = pytz.utc.localize(dt)
                     log_dict['sent_at'] = dt.astimezone(UAE_TZ).strftime('%Y-%m-%d %H:%M:%S %Z')
-                except:
+                except ValueError:
                     # If parsing fails, use as-is
                     log_dict['sent_at'] = str(log_dict['sent_at'])
             logs.append(log_dict)
@@ -239,6 +251,14 @@ def parse_date_flexible(date_value, row_num, errors):
     errors.append(f"Row {row_num}: Bad date format '{date_value}'")
     return None
 
+def cell_text(value):
+    """A spreadsheet cell as text: '' when blank, and 971.0 as '971'."""
+    if value is None or pd.isna(value):
+        return ''
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    return str(value).strip()
+
 @app.route('/api/import-excel', methods=['POST'])
 def import_excel_preview():
     # ... (Excel preview logic - same as before)
@@ -260,22 +280,17 @@ def import_excel_preview():
             row_num = i + 2
             try:
                 if row.isnull().all(): continue
-                name = str(row.get('Customer Name', '')).strip()
-                if not name or pd.isna(row.get('Customer Name')): continue
-                vtype = str(row.get('Visa Type', '')).strip()
+                name = cell_text(row.get('Customer Name'))
+                if not name: continue
+                vtype = cell_text(row.get('Visa Type'))
                 exp_raw = row.get('Visa expiry date')
-                cc_raw = row.get('CC', '')
-                ph_raw = row.get('phone', '')
-                cc = str(int(cc_raw)).strip() if isinstance(cc_raw, (int, float)) and not pd.isna(cc_raw) else str(cc_raw).strip()
-                cc = cc or None
-                ph = str(int(ph_raw)).strip() if isinstance(ph_raw, (int, float)) and not pd.isna(ph_raw) else str(ph_raw).strip()
-                if ph: ph = ''.join(filter(str.isdigit, ph))
-                ph = ph or None
+                cc = cell_text(row.get('CC')) or None
+                ph = ''.join(filter(str.isdigit, cell_text(row.get('phone')))) or None
                 if not vtype: errors.append(f"Row {row_num} ('{name}'): Missing Visa Type"); continue
                 if pd.isna(exp_raw): errors.append(f"Row {row_num} ('{name}'): Missing Visa expiry date"); continue
                 pdate = parse_date_flexible(exp_raw, row_num, errors)
                 if pdate is None: continue
-                if pdate <= date.today(): errors.append(f"Row {row_num} ('{name}'): Expiry date '{pdate}' is not in the future"); continue
+                if pdate <= today_in_uae(): errors.append(f"Row {row_num} ('{name}'): Expiry date '{pdate}' is not in the future"); continue
                 data.append({'customer_name': name, 'visa_type': vtype, 'expiry_date': pdate.strftime('%Y-%m-%d'), 'country_code': cc, 'phone_number': ph})
             except Exception as row_err:
                  app.logger.error(f"Error processing Excel row {row_num}: {row_err}", exc_info=True)
@@ -287,8 +302,9 @@ def import_excel_preview():
 @app.route('/api/commit-import', methods=['POST'])
 def commit_excel_import():
     # ... (Commit import logic - same as before)
-    data = request.json.get('data')
-    if not data: return jsonify({"error": "No data to import"}), 400
+    body = request.get_json(silent=True)
+    data = body.get('data') if isinstance(body, dict) else None
+    if not data or not isinstance(data, list): return jsonify({"error": "No data to import"}), 400
     conn, imported, skipped = get_db_connection(), 0, 0
     if not conn: return jsonify({"error": "Database connection failed"}), 500
     app.logger.info(f"Attempting to commit {len(data)} records from Excel import...")
@@ -296,15 +312,16 @@ def commit_excel_import():
         cur = conn.cursor()
         for rec_idx, rec in enumerate(data):
             try:
-                expiry_date = datetime.strptime(rec['expiry_date'], '%Y-%m-%d').date()
+                error = validate_customer(rec['customer_name'], rec['visa_type'], rec['expiry_date'])
+                if error: raise ValueError(error)
                 cur.execute(
                     """INSERT INTO customers (customer_name, visa_type, visa_expiry_date, country_code, phone_number) VALUES (?, ?, ?, ?, ?) ON CONFLICT (customer_name, visa_expiry_date) DO NOTHING""",
-                    (rec['customer_name'], rec['visa_type'], expiry_date, rec.get('country_code'), rec.get('phone_number'))
+                    (rec['customer_name'], rec['visa_type'], rec['expiry_date'], rec.get('country_code'), rec.get('phone_number'))
                 )
                 if cur.rowcount > 0: imported += 1
-                else: skipped += 1; app.logger.debug(f"Skipped (duplicate): {rec['customer_name']} - {rec['expiry_date']}")
+                else: skipped += 1; app.logger.debug(f"Skipped duplicate record #{rec_idx}")
             except Exception as insert_err:
-                app.logger.error(f"Import Insert Error record #{rec_idx} ({rec.get('customer_name')}): {insert_err}")
+                app.logger.error(f"Import Insert Error record #{rec_idx}: {insert_err}")
                 skipped += 1
         conn.commit() # Commit all successful inserts
         cur.close()
