@@ -1,6 +1,6 @@
 [Unit]
 Description=CRM Flask Application (Gunicorn)
-After=network.target postgresql.service
+After=network.target
 Requires=network.target
 
 [Service]
