@@ -1,16 +1,20 @@
 import io
 import sqlite3
-from datetime import timedelta
+from datetime import date, timedelta
 
 import openpyxl
+import pytest
 from conftest import basic_auth
 
-import app as app_module
+import config
+import db
+import init_db
 import send_notifications
+from customers import parse_date
 
 
 def future_date():
-    return (app_module.today_in_uae() + timedelta(days=30)).isoformat()
+    return (config.today_in_uae() + timedelta(days=30)).isoformat()
 
 
 def test_add_list_delete_customer(client):
@@ -53,16 +57,16 @@ def test_import_leaves_blank_cells_empty(client):
 
 def test_today_filter_uses_uae_date(client, db_path):
     # 22:00 UTC yesterday is already today in Dubai.
-    yesterday = app_module.today_in_uae() - timedelta(days=1)
+    yesterday = config.today_in_uae() - timedelta(days=1)
     with sqlite3.connect(db_path) as conn:
         conn.execute("INSERT INTO send_logs (sent_at) VALUES (?)", (f"{yesterday} 22:00:00",))
     url = "/api/informed-customers?filter=today"
     [log] = client.get(url, headers=basic_auth()).get_json()
-    assert log["sent_at"].startswith(f"{app_module.today_in_uae()} 02:00:00")
+    assert log["sent_at"].startswith(f"{config.today_in_uae()} 02:00:00")
 
 
 def test_reminder_sent_once_and_only_with_a_phone_number(db_path, monkeypatch):
-    today = app_module.today_in_uae().isoformat()
+    today = config.today_in_uae().isoformat()
     with sqlite3.connect(db_path) as conn:
         conn.executemany(
             "INSERT INTO customers (customer_name, visa_type, visa_expiry_date, country_code,"
@@ -78,8 +82,7 @@ def test_reminder_sent_once_and_only_with_a_phone_number(db_path, monkeypatch):
         calls.append(kwargs)
         return Created()
 
-    monkeypatch.setattr(send_notifications, "DB_PATH", db_path)
-    monkeypatch.setattr(send_notifications, "WAHA_API_KEY", "test-key")
+    monkeypatch.setattr(config, "WAHA_API_KEY", "test-key")
     monkeypatch.setattr(send_notifications.requests, "post", fake_post)
     monkeypatch.setattr(send_notifications.time, "sleep", lambda seconds: None)
     send_notifications.main()
@@ -88,3 +91,19 @@ def test_reminder_sent_once_and_only_with_a_phone_number(db_path, monkeypatch):
     assert len(calls) == 1
     assert calls[0]["headers"]["X-Api-Key"] == "test-key"
     assert calls[0]["json"]["chatId"] == "971501234567@c.us"
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [("2030-02-01", date(2030, 2, 1)), (47515, date(2030, 2, 1)), ("soon", None), (-1, None)],
+)
+def test_parse_date(value, expected):
+    assert parse_date(value) == expected
+
+
+def test_init_db_is_repeatable(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "new.db"))
+    init_db.init_database()
+    init_db.init_database()
+    with db.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0] == 0
