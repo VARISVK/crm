@@ -93,6 +93,39 @@
     <script>
         let previewData = []; // Store excel data for commit
 
+        // Customer data is untrusted: build cells with textContent, never innerHTML.
+        function addRow(tbody, values) {
+            const row = tbody.insertRow();
+            values.forEach(value => { row.insertCell().textContent = value; });
+            return row;
+        }
+
+        function showMessage(tbody, columns, text, color) {
+            tbody.replaceChildren();
+            const cell = tbody.insertRow().insertCell();
+            cell.colSpan = columns;
+            cell.textContent = text;
+            if (color) cell.style.color = color;
+        }
+
+        function makeButton(label, onClick, className) {
+            const button = document.createElement('button');
+            button.textContent = label;
+            button.className = className || '';
+            button.addEventListener('click', onClick);
+            return button;
+        }
+
+        function showImportErrors(errors) {
+            const errorDiv = document.getElementById('import-errors');
+            errorDiv.replaceChildren();
+            if (!errors || errors.length === 0) return;
+            const title = document.createElement('strong');
+            title.textContent = 'Errors (will be skipped):';
+            errorDiv.append(title);
+            errors.forEach(error => errorDiv.append(document.createElement('br'), error));
+        }
+
         document.addEventListener('DOMContentLoaded', () => {
             loadCustomers();
             loadInformedList('all');
@@ -102,51 +135,41 @@
         });
 
         async function loadCustomers() {
-            // ... (JavaScript remains largely the same as previous 'customers.html')
+            const tbody = document.querySelector('#customer-table tbody');
+            showMessage(tbody, 6, 'Loading...');
             try {
                 const response = await fetch('/api/customers');
                 if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
                 const customers = await response.json();
-                const tbody = document.querySelector('#customer-table tbody');
-                tbody.innerHTML = '<tr><td colspan="6">Loading...</td></tr>'; // Loading indicator
                 if (!customers || customers.length === 0) {
-                     tbody.innerHTML = '<tr><td colspan="6">No customers found. Add one above or import from Excel.</td></tr>';
-                     return;
+                    showMessage(tbody, 6, 'No customers found. Add one above or import from Excel.');
+                    return;
                 }
-                tbody.innerHTML = ''; // Clear loading/previous
+                tbody.replaceChildren();
                 customers.forEach(cust => {
                     const phone = (cust.country_code || '') + (cust.phone_number || '');
-                    // Safely stringify customer data for the edit button
-                    const custJson = JSON.stringify(cust).replace(/"/g, '&quot;');
-                    tbody.innerHTML += `
-                        <tr data-id="${cust.id}">
-                            <td>${cust.id}</td>
-                            <td>${cust.customer_name || ''}</td>
-                            <td>${cust.visa_type || ''}</td>
-                            <td>${cust.visa_expiry_date || ''}</td>
-                            <td>${phone || 'N/A'}</td>
-                            <td>
-                                <button onclick='editCustomer(${custJson})'>Edit</button>
-                                <button class="delete" onclick="deleteCustomer(${cust.id})">Delete</button>
-                            </td>
-                        </tr>
-                    `;
+                    const row = addRow(tbody, [cust.id, cust.customer_name || '', cust.visa_type || '', cust.visa_expiry_date || '', phone || 'N/A']);
+                    row.insertCell().append(
+                        makeButton('Edit', () => editCustomer(cust)),
+                        makeButton('Delete', () => deleteCustomer(cust.id), 'delete')
+                    );
                 });
-            } catch (error) { console.error('Error loading customers:', error); alert('Error loading customer list.'); tbody.innerHTML = `<tr><td colspan="6" style="color:red;">Error loading data.</td></tr>`;}
+            } catch (error) {
+                console.error('Error loading customers:', error);
+                alert('Error loading customer list.');
+                showMessage(tbody, 6, 'Error loading data.', 'red');
+            }
         }
 
         function clearForm() {
-            // ... (JavaScript remains the same as previous 'customers.html')
             document.getElementById('customer-form').reset(); document.getElementById('customer-id').value = ''; document.getElementById('submit-btn').innerText = 'Add Customer';
         }
 
         function editCustomer(customerData) {
-            // ... (JavaScript remains the same as previous 'customers.html')
             document.getElementById('customer-id').value = customerData.id; document.getElementById('name').value = customerData.customer_name; document.getElementById('visa_type').value = customerData.visa_type; document.getElementById('expiry_date').value = customerData.visa_expiry_date; document.getElementById('country_code').value = customerData.country_code || ''; document.getElementById('phone').value = customerData.phone_number || ''; document.getElementById('submit-btn').innerText = 'Update Customer'; window.scrollTo(0, 0);
         }
 
         async function handleFormSubmit(e) {
-            // ... (JavaScript remains the same as previous 'customers.html', including the alert about PUT needing implementation)
              e.preventDefault(); const customerId = document.getElementById('customer-id').value;
              const data = { name: document.getElementById('name').value.trim(), visa_type: document.getElementById('visa_type').value.trim(), expiry_date: document.getElementById('expiry_date').value, country_code: document.getElementById('country_code').value.trim() || null, phone: document.getElementById('phone').value.trim() || null };
              if (!data.name || !data.visa_type || !data.expiry_date) { alert('Please fill Name, Visa Type, Expiry Date.'); return; }
@@ -162,55 +185,43 @@
         }
 
         async function deleteCustomer(id) {
-            // ... (JavaScript remains the same as previous 'customers.html')
             if (!confirm(`Delete customer ID ${id}?`)) return; try { const response = await fetch(`/api/customers/${id}`, { method: 'DELETE' }); const result = await response.json(); if (response.ok) { alert('Customer deleted'); loadCustomers(); loadInformedList('all'); } else { alert(`Error: ${result.error || 'Failed to delete.'}`); } } catch (error) { console.error('Delete error:', error); alert('Network/server error deleting.'); }
         }
 
         async function loadInformedList(filter) {
-            // ... (JavaScript remains largely the same as previous 'customers.html')
             const tbody = document.querySelector('#informed-table tbody');
-            tbody.innerHTML = '<tr><td colspan="5">Loading...</td></tr>';
-             try {
+            showMessage(tbody, 5, 'Loading...');
+            try {
                 const response = await fetch(`/api/informed-customers?filter=${filter}`);
                 if (!response.ok) throw new Error(`HTTP error! Status: ${response.status}`);
                 const logs = await response.json();
-                if (!logs || logs.length === 0) { tbody.innerHTML = '<tr><td colspan="5">No notifications found for this filter.</td></tr>'; return; }
-                tbody.innerHTML = ''; // Clear loading
+                if (!logs || logs.length === 0) { showMessage(tbody, 5, 'No notifications found for this filter.'); return; }
+                tbody.replaceChildren();
                 logs.forEach(log => {
-                     // Determine status class
-                    let statusClass = '';
-                    if (log.status === 'sent') statusClass = 'status-sent';
-                    else if (log.status === 'skipped') statusClass = 'status-skipped';
-                    else if (log.status && log.status.startsWith('failed')) statusClass = 'status-failed';
-                    else if (log.status && log.status.startsWith('error')) statusClass = 'status-error';
-
-                    tbody.innerHTML += `
-                        <tr>
-                            <td>${log.sent_at || 'N/A'}</td>
-                            <td>${log.customer_name || 'N/A'}</td>
-                            <td>${log.phone || 'N/A'}</td>
-                            <td>${(log.message || '').substring(0, 50)}...</td>
-                            <td class="${statusClass}">${log.status || 'N/A'}</td>
-                        </tr>
-                    `;
+                    const status = log.status || '';
+                    const row = addRow(tbody, [log.sent_at || 'N/A', log.customer_name || 'N/A', log.phone || 'N/A', `${(log.message || '').substring(0, 50)}...`, status || 'N/A']);
+                    const known = ['sent', 'skipped', 'failed', 'error'].find(name => status.startsWith(name));
+                    if (known) row.lastChild.className = `status-${known}`;
                 });
-            } catch (error) { console.error('Error loading informed list:', error); alert('Error loading informed list.'); tbody.innerHTML = `<tr><td colspan="5" style="color:red;">Error loading data.</td></tr>`; }
+            } catch (error) {
+                console.error('Error loading informed list:', error);
+                alert('Error loading informed list.');
+                showMessage(tbody, 5, 'Error loading data.', 'red');
+            }
         }
 
         async function handleExcelPreview(e) {
-            // ... (JavaScript remains the same as previous 'customers.html')
-             e.preventDefault(); const fileInput = document.getElementById('excel-file'); if (!fileInput.files || fileInput.files.length === 0) { alert("Select Excel file."); return; } const formData = new FormData(); formData.append('excel-file', fileInput.files[0]); document.getElementById('commit-import-btn').innerText = 'Processing...'; document.getElementById('commit-import-btn').disabled = true;
+             e.preventDefault(); const previewArea = document.getElementById('preview-area'); const fileInput = document.getElementById('excel-file'); if (!fileInput.files || fileInput.files.length === 0) { alert("Select Excel file."); return; } const formData = new FormData(); formData.append('excel-file', fileInput.files[0]); document.getElementById('commit-import-btn').innerText = 'Processing...'; document.getElementById('commit-import-btn').disabled = true;
              try {
-                const response = await fetch('/api/import-excel', { method: 'POST', body: formData }); const result = await response.json(); const previewArea = document.getElementById('preview-area'); const errorDiv = document.getElementById('import-errors'); const previewTbody = document.querySelector('#preview-table tbody'); errorDiv.innerHTML = ''; previewTbody.innerHTML = ''; previewData = [];
-                if (result.errors && result.errors.length > 0) { errorDiv.innerHTML = `<strong>Errors (will be skipped):</strong><br>${result.errors.join('<br>')}`; } else { errorDiv.innerHTML = ''; }
-                if (result.data_to_preview && result.data_to_preview.length > 0) { previewData = result.data_to_preview; previewData.forEach(row => { const phone = (row.country_code || '') + (row.phone_number || ''); previewTbody.innerHTML += `<tr><td>${row.customer_name}</td><td>${row.visa_type}</td><td>${row.expiry_date}</td><td>${phone || 'N/A'}</td></tr>`; }); previewArea.style.display = 'block'; document.getElementById('commit-import-btn').innerText = `2. Commit Import (${previewData.length} Records)`; document.getElementById('commit-import-btn').disabled = false; }
-                else { previewArea.style.display = 'none'; if (!result.errors || result.errors.length === 0) { errorDiv.innerHTML = 'No new valid data found.'; } }
-             } catch (error) { console.error("Excel Preview Error:", error); document.getElementById('import-errors').innerHTML = 'Server error during preview.'; previewArea.style.display = 'block'; document.getElementById('preview-table tbody').innerHTML = ''; }
+                const response = await fetch('/api/import-excel', { method: 'POST', body: formData }); const result = await response.json(); const errorDiv = document.getElementById('import-errors'); const previewTbody = document.querySelector('#preview-table tbody'); errorDiv.replaceChildren(); previewTbody.replaceChildren(); previewData = [];
+                showImportErrors(result.errors);
+                if (result.data_to_preview && result.data_to_preview.length > 0) { previewData = result.data_to_preview; previewData.forEach(row => { const phone = (row.country_code || '') + (row.phone_number || ''); addRow(previewTbody, [row.customer_name, row.visa_type, row.expiry_date, phone || 'N/A']); }); previewArea.style.display = 'block'; document.getElementById('commit-import-btn').innerText = `2. Commit Import (${previewData.length} Records)`; document.getElementById('commit-import-btn').disabled = false; }
+                else { previewArea.style.display = 'none'; if (!result.errors || result.errors.length === 0) { errorDiv.textContent = 'No new valid data found.'; } }
+             } catch (error) { console.error("Excel Preview Error:", error); document.getElementById('import-errors').textContent = 'Server error during preview.'; previewArea.style.display = 'block'; document.querySelector('#preview-table tbody').replaceChildren(); }
              finally { if (previewData.length === 0) { document.getElementById('commit-import-btn').innerText = '2. Commit Import'; document.getElementById('commit-import-btn').disabled = true; } fileInput.value = ''; }
         }
 
         async function handleExcelCommit() {
-            // ... (JavaScript remains the same as previous 'customers.html')
              if (previewData.length === 0) { alert('No valid data to import.'); return; } if (!confirm(`Import ${previewData.length} records? Duplicates will be skipped.`)) return; document.getElementById('commit-import-btn').innerText = 'Importing...'; document.getElementById('commit-import-btn').disabled = true;
              try {
                 const response = await fetch('/api/commit-import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: previewData }) }); const result = await response.json();
