@@ -4,10 +4,11 @@ services:
     image: devlikeapro/waha:latest
     container_name: waha
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     environment:
       - WHATSAPP_API_HOSTNAME=0.0.0.0
       - WHATSAPP_API_PORT=3000
+      - WAHA_API_KEY=${WAHA_API_KEY:?Set WAHA_API_KEY in .env}
     volumes:
       - ./waha-data:/app/.sessions
     restart: unless-stopped

@@ -127,6 +127,8 @@ celerybeat.pid
 
 # Environments
 .env
+.env.*
+!.env.example
 .envrc
 .venv
 env/
@@ -196,3 +198,12 @@ Thumbs.db
 # Temporary files
 *.tmp
 /tmp/
+
+# WAHA session data (a logged-in WhatsApp account)
+waha-data/
+
+# Keys and customer spreadsheets
+*.pem
+API_KEYS.txt
+*.xlsx
+*.xls

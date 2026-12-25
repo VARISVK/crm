@@ -19,11 +19,22 @@ import json
 from datetime import datetime, date, timedelta
 from flask import Flask, render_template, request, jsonify, send_file
 import pandas as pd
-from werkzeug.utils import secure_filename
+import subprocess
+import sys
 import io
+from werkzeug.middleware.proxy_fix import ProxyFix
+
+from auth import require_login
 
 # --- Main Application Setup ---
 app = Flask(__name__)
+app.before_request(require_login)
+app.config['MAX_CONTENT_LENGTH'] = 5 * 1024 * 1024  # largest accepted upload
+
+# Behind a reverse proxy, set this so the login throttle sees real client addresses.
+TRUSTED_PROXY_COUNT = int(os.getenv('TRUSTED_PROXY_COUNT', '0'))
+if TRUSTED_PROXY_COUNT:
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=TRUSTED_PROXY_COUNT, x_host=TRUSTED_PROXY_COUNT)
 
 # --- Configuration ---
 # Database file path - stored in the same directory as the app
@@ -33,9 +44,6 @@ DB_PATH = os.getenv('DB_PATH', os.path.join(BASE_DIR, 'crm.db'))
 WAHA_URL = os.getenv('WAHA_URL', 'http://localhost:3000')
 WAHA_API_KEY = os.getenv('WAHA_API_KEY', 'YOUR_WAHA_API_KEY')
 SESSION = os.getenv('WAHA_SESSION', 'default')
-
-UPLOAD_FOLDER = '/tmp'
-app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 
 # Timezone
 UAE_TZ = pytz.timezone('Asia/Dubai')
@@ -69,36 +77,22 @@ def index():
     """Serves the main page."""
     return render_template('index.html')
 
-@app.route('/api/trigger-notifications', methods=['POST', 'GET'])
+@app.route('/api/trigger-notifications', methods=['POST'])
 def trigger_notifications():
     """API endpoint to trigger notifications manually or via external cron service."""
-    import subprocess
-    import os
     try:
-        # Run the notification script
+        # Output is left on the server's log: it contains customer names and phone numbers.
         result = subprocess.run(
-            ['python3', 'send_notifications.py'],
-            capture_output=True,
-            text=True,
+            [sys.executable, os.path.join(BASE_DIR, 'send_notifications.py')],
             timeout=300,  # 5 minute timeout
-            env=os.environ.copy()
         )
-        return jsonify({
-            'success': result.returncode == 0,
-            'output': result.stdout,
-            'error': result.stderr if result.returncode != 0 else None,
-            'returncode': result.returncode
-        }), 200 if result.returncode == 0 else 500
     except subprocess.TimeoutExpired:
-        return jsonify({
-            'success': False,
-            'error': 'Notification script timed out (over 5 minutes)'
-        }), 500
-    except Exception as e:
-        return jsonify({
-            'success': False,
-            'error': str(e)
-        }), 500
+        return jsonify({'success': False, 'error': 'Notification script timed out (over 5 minutes)'}), 500
+    except OSError:
+        app.logger.exception("Could not start the notification script")
+        return jsonify({'success': False, 'error': 'Could not start the notification script'}), 500
+    success = result.returncode == 0
+    return jsonify({'success': success, 'returncode': result.returncode}), 200 if success else 500
 
 # ===================================================================
 # API Routes
@@ -123,7 +117,7 @@ def get_customers():
         return jsonify(customers)
     except Exception as e:
         app.logger.error(f"Failed getting customers: {e}")
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": "Internal server error"}), 500
     finally:
         if conn: conn.close()
 
@@ -156,10 +150,10 @@ def add_customer():
         app.logger.warning(f"Add customer conflict: {e}")
         if "UNIQUE constraint" in str(e) or "unique constraint" in str(e).lower():
              return jsonify({'success': False, 'error': 'Customer with this name and expiry date already exists.'}), 409
-        else: return jsonify({'success': False, 'error': f'Database integrity error: {e}'}), 400
+        else: return jsonify({'success': False, 'error': 'Database integrity error'}), 400
     except Exception as e:
         app.logger.error(f"Failed to add customer: {e}")
-        return jsonify({'success': False, 'error': f'An unexpected error occurred: {e}'}), 500
+        return jsonify({'success': False, 'error': 'An unexpected error occurred'}), 500
     finally:
         if conn: conn.close()
 
@@ -179,7 +173,7 @@ def delete_customer(customer_id):
         return jsonify({'success': True}), 200
     except Exception as e:
         app.logger.error(f"Failed to delete customer {customer_id}: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return jsonify({'success': False, 'error': 'Internal server error'}), 500
     finally:
         if conn: conn.close()
 
@@ -218,7 +212,7 @@ def get_informed_customers():
         return jsonify(logs)
     except Exception as e:
         app.logger.error(f"Failed to fetch send_logs: {e}")
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": "Internal server error"}), 500
     finally:
         if conn: conn.close()
 
@@ -251,11 +245,8 @@ def import_excel_preview():
     if 'excel-file' not in request.files: return jsonify({"errors": ["No file part"]}), 400
     file = request.files['excel-file']
     if not file or file.filename == '': return jsonify({"errors": ["No selected file"]}), 400
-    filename = secure_filename(file.filename)
-    filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
     try:
-        file.save(filepath)
-        df = pd.read_excel(filepath)
+        df = pd.read_excel(io.BytesIO(file.read()))
         expected = ['Customer Name', 'Visa Type', 'Visa expiry date', 'CC', 'phone']
         df.columns = [str(col).strip() for col in df.columns]
         rename_map = {actual: exp for exp in expected for actual in df.columns if actual.lower() == exp.lower()}
@@ -288,14 +279,10 @@ def import_excel_preview():
                 data.append({'customer_name': name, 'visa_type': vtype, 'expiry_date': pdate.strftime('%Y-%m-%d'), 'country_code': cc, 'phone_number': ph})
             except Exception as row_err:
                  app.logger.error(f"Error processing Excel row {row_num}: {row_err}", exc_info=True)
-                 errors.append(f"Row {row_num}: Unexpected error processing row - {row_err}")
+                 errors.append(f"Row {row_num}: Unexpected error processing row")
         app.logger.info(f"Excel preview generated. Valid records: {len(data)}, Errors: {len(errors)}")
         return jsonify({"data_to_preview": data, "errors": errors})
-    except Exception as e: app.logger.error(f"Excel file processing error: {e}", exc_info=True); return jsonify({"errors": [f"Error processing Excel file: {e}"]}), 500
-    finally:
-        if os.path.exists(filepath):
-            try: os.remove(filepath)
-            except Exception as rm_err: app.logger.warning(f"Could not remove temp file {filepath}: {rm_err}")
+    except Exception as e: app.logger.error(f"Excel file processing error: {e}", exc_info=True); return jsonify({"errors": ["Error processing Excel file"]}), 500
 
 @app.route('/api/commit-import', methods=['POST'])
 def commit_excel_import():
@@ -323,7 +310,7 @@ def commit_excel_import():
         cur.close()
         app.logger.info(f"Commit Import successful. Imported: {imported}, Skipped: {skipped}")
         return jsonify({"success": True, "imported": imported, "skipped": skipped})
-    except Exception as e: app.logger.error(f"Commit Import Transaction Error: {e}", exc_info=True); return jsonify({"success": False, "error": f"DB transaction error: {e}"}), 500
+    except Exception as e: app.logger.error(f"Commit Import Transaction Error: {e}", exc_info=True); return jsonify({"success": False, "error": "DB transaction error"}), 500
     finally:
         if conn: conn.close()
 
@@ -362,4 +349,5 @@ if __name__ == '__main__':
     port = int(os.getenv('PORT', 8080))
     logging.basicConfig(level=logging.DEBUG if debug_mode else logging.INFO, 
                        format='%(asctime)s %(levelname)s [%(threadName)s] %(name)s: %(message)s')
-    app.run(debug=debug_mode, host='0.0.0.0', port=port)
+    # The interactive debugger runs arbitrary code, so never expose it beyond this machine.
+    app.run(debug=debug_mode, host='127.0.0.1' if debug_mode else '0.0.0.0', port=port)
